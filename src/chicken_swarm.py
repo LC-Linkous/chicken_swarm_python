@@ -35,7 +35,9 @@
 import numpy as np
 from numpy.random import Generator, MT19937
 import sys
-np.seterr(all='raise')
+# overflow, divide-by-zero and invalid values are raised so that they can be caught.
+# underflow only rounds a tiny number to 0, so it is not treated as an error
+np.seterr(all='raise', under='ignore')
 
 
 class swarm:
@@ -132,7 +134,7 @@ class swarm:
                 pass
             else:
                 self.parent.record_params()
-                self.parent.debug_message_printout("ERROR: lbound and ubound must be 1xN-dimensional \
+                self.debug_message_printout("ERROR: lbound and ubound must be 1xN-dimensional \
                                                         arrays  with the same length")
            
         else:
@@ -158,32 +160,33 @@ class swarm:
 
             self.G = G                       # num full cycles before updating the 
             self.G_steps = G*total_chickens  # how many iterations happen in a generation
+            self.next_reorganize = self.G_steps # iteration of the next role update
  
             # error checking on population split
             if (NO_OF_PARTICLES < total_chickens):
-                self.parent.debug_message_printout("WARNING: number of chickens adds up to more \
+                self.debug_message_printout("WARNING: number of chickens adds up to more \
                                                    than the expected number of particles. Attempting fix.")
                 # subtract number of roosters and chicks. rest are hens
                 num_hens = NO_OF_PARTICLES - RN - CN - MN
                 if (num_hens <=0):
-                    self.parent.debug_message_printout("ERROR: total of roosters and chicks is higher than \
+                    self.debug_message_printout("ERROR: total of roosters and chicks is higher than \
                                                        the expected swarm size. Swarm init failed.")
                     return
                 else:
                     if (num_hens > MN):
                         self.MN = MN
                         self.HN = num_hens - MN # extra non-mother hens
-                        self.parent.debug_message_printout("WARNING: reduced number of hens used for swarm initiation.\
+                        self.debug_message_printout("WARNING: reduced number of hens used for swarm initiation.\
                                                             Number of mother hens is " + str(self.MN) +\
                                                             ". Total number of hens is " + str(num_hens))
             elif (NO_OF_PARTICLES > total_chickens):
                     num_hens = NO_OF_PARTICLES - total_chickens
                     self.HN = self.HN + num_hens # extra non-mother hens
-                    self.parent.debug_message_printout("WARNING: there are fewer than expected chickens, adding extra hens.\
+                    self.debug_message_printout("WARNING: there are fewer than expected chickens, adding extra hens.\
                                     Check categories for chickens.")
 
             elif (MN < 1) and (CN>0): #chicks but no mother hens
-                self.parent.debug_message_printout("ERROR: there are chicks, but no mother hens.\
+                self.debug_message_printout("ERROR: there are chicks, but no mother hens.\
                 Check categories for chickens.")
                 return
    
@@ -317,7 +320,12 @@ class swarm:
             self.boundary = boundary                                       
             self.Flist = []                                                 
             self.Fvals = []                                                 
-            self.Mlast = 1*self.ubound            
+            # limit for the random search for a feasible location
+            self.max_respawn_tries = 10000
+            # the starting locations have to meet the constraints too
+            for i in range(0, NO_OF_PARTICLES):
+                self.random_bound(i)
+            self.Mlast = 1*self.M[0]
             self.W_max = W_max
             self.W_min = W_min              
             self.W = W_max  # linearly decreases to W_min. see pso_update()
@@ -357,10 +365,30 @@ class swarm:
                     self.Flist = self.objective_function_evaluation(self.Fvals, self.targets)# abs(self.targets - self.Fvals)
                     self.iter = self.iter + 1
                     self.allow_update = 1
+                    # record the result now, so that the last evaluation is never lost
+                    self.check_global_local(self.Flist, self.current_particle)
                 else:
                     self.allow_update = 0
+            else:
+                self.failed_evaluation(allow_update)
             return noError# return is for error reporting purposes only
 
+
+    def failed_evaluation(self, allow_update):
+        # The objective function (e.g., a simulation) reported an error, so there is no
+        # fitness for this location.
+        # * step() must not run on the values left over from the previous evaluation
+        # * the attempt counts as an iteration, because the simulation was called. This
+        #   also means that a run where everything fails still ends at maxit
+        # * the particle is moved to a new location, which the next call evaluates
+        # If allow_update is False nothing changes, so the controller can retry the
+        # same location.
+        self.allow_update = 0
+        if allow_update:
+            self.iter = self.iter + 1
+            point = self.random_feasible_point()
+            if point is not None:
+                self.M[self.current_particle] = point
 
     def objective_function_evaluation(self, Fvals, targets):
         #pass in the Fvals & targets so that it's easier to track bugs
@@ -415,7 +443,7 @@ class swarm:
                         Flist[ctr] = abs(t - fv)
 
                 else: #o_thres == 0. #TARGET. default
-                    self.parent.debug_message_printout("ERROR: unrecognized threshold value. Evaluating as TARGET")
+                    self.debug_message_printout("ERROR: unrecognized threshold value. Evaluating as TARGET")
                     Flist[ctr] = abs(t - fv)
 
                 ctr = ctr + 1
@@ -472,12 +500,14 @@ class swarm:
         
         # get the random chicken information
         # initial random
-        random_chicken_idx = self.rng.integers(0, self.number_of_particles)
         # random cannot be the idx of the rooster, the current chicken, or be from a chick
-        while (random_chicken_idx == group_rooster_idx) or \
-                        (random_chicken_idx == particle) or \
-                        (int(self.chicken_info[random_chicken_idx][0]) == 3):
-            random_chicken_idx = self.rng.integers(0, self.number_of_particles)
+        eligible = [i for i in range(0, self.number_of_particles)
+                    if (i != group_rooster_idx) and (i != particle)
+                    and (int(self.chicken_info[i][0]) != 3)]
+        if len(eligible) > 0:
+            random_chicken_idx = self.rng.choice(eligible)
+        else:
+            random_chicken_idx = particle # no other chicken exists. this term becomes 0
 
         random_chicken_loc = self.M[random_chicken_idx]
         fitness_random_chicken = np.linalg.norm(self.F_Pb[random_chicken_idx])
@@ -631,8 +661,6 @@ class swarm:
         if self.CN < 1:
             return
 
-        variation = self.ubound - self.lbound
-
         for i in range(0, self.CN):
             chick_idx = self.number_of_particles - self.CN + i
             source_idx = i  # i-th best individual at the last role update
@@ -647,11 +675,10 @@ class swarm:
             # ELIMINATION-DISPERSAL with probability Ped
             # paper Eq. 8: X = lb + (ub - lb)*rand
             if self.rng.uniform(0, 1) < self.PED:
-                self.M[chick_idx] = np.round(
-                    np.squeeze(
-                        np.multiply(self.rng.random((1, np.shape(self.M)[1])), variation)
-                        + self.lbound
-                    ), self.number_decimals)
+                point = self.random_feasible_point()
+                if point is None:
+                    continue # nothing feasible was found. keep the inherited position
+                self.M[chick_idx] = point
                 # reset velocity and personal best so the dispersed chick
                 # explores from its new location
                 self.V[chick_idx] = np.zeros(np.shape(self.M)[1])
@@ -692,16 +719,22 @@ class swarm:
         #use the idx values to sort self.M and personal best fitness self.F_Pb
         temp_M = 1*self.M
         temp_F_Pb = 1*self.F_Pb
+        temp_Pb = 1*self.Pb
+        temp_V = 1*self.V
         temp_Active = 1*self.Active #tracking which are active
         ctr = 0
 
         for idx in fitness_sort_idx:
             temp_M[ctr] = self.M[idx]
             temp_F_Pb[ctr] = self.F_Pb[idx]
+            temp_Pb[ctr] = self.Pb[idx]
+            temp_V[ctr] = self.V[idx]
             temp_Active[ctr] = self.Active[idx]
             ctr = ctr + 1
         self.M = 1*temp_M
         self.F_Pb = 1*temp_F_Pb
+        self.Pb = 1*temp_Pb
+        self.V = 1*temp_V
         self.Active = 1*temp_Active
 
         # update the chicken_information (category, group, mother-child ID)
@@ -748,7 +781,7 @@ class swarm:
                 # CLASSIFICATION(0-4), GROUP(0-m), MOTHER-CHILD ID
                 groupAssigned = False
                 while (groupAssigned == False):
-                    chicken_idx = self.rng.integers(0, i-1, endpoint=False)# index after a chick will always be the chick
+                    chicken_idx = self.rng.integers(0, i) # any chicken before this one. (0 to i-1, high is not included)
                     if self.chicken_info[chicken_idx][0] == 2: #is mother hen
                         # get the group the random mother hen is from
                         mother_group = self.chicken_info[chicken_idx][1]         
@@ -769,42 +802,65 @@ class swarm:
         return update
 
 
+    def random_feasible_point(self):
+        # Draw a new location that is inside the bounds AND meets the constraints.
+        # Every dimension gets its own random number. (One number shared by all
+        # dimensions only reaches points on the line from lbound to ubound, so a
+        # feasible region away from that line could never be found.)
+        # Returns None if nothing feasible is found in max_respawn_tries draws.
+        variation = self.ubound - self.lbound
+        for i in range(0, self.max_respawn_tries):
+            point = np.round(self.rng.random(len(self.lbound))*variation + self.lbound, self.number_decimals)
+            # rounding can step just outside of a narrow range
+            point = np.clip(point, self.lbound, self.ubound)
+            if self.constr_func(point):
+                return point
+        return None
+
     def random_bound(self, particle):
-        # If particle is out of bounds, bring the particle back in bounds
-        # The first condition checks if constraints are met, 
-        # and the second determins if the values are to large (positive or negitive)
-        # and may cause a buffer overflow with large exponents (a bug that was found experimentally)
-        update = self.check_bounds(particle) or not self.constr_func(self.M[particle])
-        if update > 0:
-            while (self.check_bounds(particle) > 0) or (self.constr_func(self.M[particle]) == False):
-                variation = self.ubound - self.lbound
-                self.M[particle] = np.round(
-                    np.squeeze(
-                        self.rng.random() *
-                        np.multiply(np.ones((1, np.shape(self.M)[1])), variation) +
-                        self.lbound
-                    ), self.number_decimals)
-            
+        # If particle is out of bounds, or does not meet the constraints, respawn it
+        # at a random location that does.
+        if (self.check_bounds(particle) > 0) or not self.constr_func(self.M[particle]):
+            point = self.random_feasible_point()
+            if point is None:
+                # fall back to the best location this particle has already evaluated
+                if np.linalg.norm(self.F_Pb[particle]) < sys.maxsize:
+                    point = 1*self.Pb[particle]
+                else:
+                    msg = "ERROR: no location that meets the constraints was found in " + \
+                        str(self.max_respawn_tries) + " random tries. Check constr_func and the bounds."
+                    self.debug_message_printout(msg)
+                    raise RuntimeError(msg)
+            self.M[particle] = point
+
     def reflecting_bound(self, particle):
-        # NOTE: chicken swarm has no velocity array (chickens move by position
-        # rules), so unlike PSO there is no velocity to reflect. The position is
-        # snapped back to the last in-bounds location.
-        update = self.check_bounds(particle)
-        constr = self.constr_func(self.M[particle])
-        if (update > 0) and constr:
-            self.M[particle] = 1*self.Mlast
-        if not constr:
-            self.random_bound(particle)
+        # The particle bounces off of the bound: the overshoot is folded back into the
+        # search space. There is no velocity in this optimizer to reverse.
+        if self.check_bounds(particle) > 0:
+            # fold the overshoot back from the wall it crossed, in every dimension
+            width = self.ubound - self.lbound
+            width = np.where(width == 0, 1.0, width)
+            offset = np.mod(self.M[particle] - self.lbound, 2*width)
+            self.M[particle] = np.round(self.lbound + np.where(offset > width, 2*width - offset, offset), self.number_decimals)
+            self.M[particle] = np.clip(self.M[particle], self.lbound, self.ubound)
+        # respawn if the constraints are not met
+        self.random_bound(particle)
 
     def absorbing_bound(self, particle):
-        # NOTE: chicken swarm has no velocity array, so there is no velocity to
-        # absorb. The position is snapped back to the last in-bounds location.
-        update = self.check_bounds(particle)
-        constr = self.constr_func(self.M[particle])
-        if (update > 0) and constr:
-            self.M[particle] = 1*self.Mlast
-        if not constr:
-            self.random_bound(particle)
+        # The particle stops where its path from the last location (Mlast) meets the
+        # bound. There is no velocity in this optimizer to absorb.
+        if self.check_bounds(particle) > 0:
+            move = self.M[particle] - self.Mlast
+            fraction = 1.0
+            for i in range(0, len(move)):
+                if self.M[particle,i] > self.ubound[i]:
+                    fraction = min(fraction, (self.ubound[i] - self.Mlast[i])/move[i])
+                elif self.M[particle,i] < self.lbound[i]:
+                    fraction = min(fraction, (self.lbound[i] - self.Mlast[i])/move[i])
+            self.M[particle] = np.round(self.Mlast + fraction*move, self.number_decimals)
+            self.M[particle] = np.clip(self.M[particle], self.lbound, self.ubound)
+        # respawn if the constraints are not met
+        self.random_bound(particle)
 
     def invisible_bound(self, particle):
         update = self.check_bounds(particle) or not self.constr_func(self.M[particle])
@@ -887,20 +943,21 @@ class swarm:
                 self.assign_subgroups()
 
             if self.Active[self.current_particle]:
-                # save global best
-                self.check_global_local(self.Flist,self.current_particle)
 
                 # every self.G full cycle iterations:
                 #           reorganize the swarm (includes the 2022 ICSO
                 #           reproduction & elimination-dispersal operations
                 #           applied BEFORE the re-ranking)
-                if self.iter%self.G_steps == 0:
+                if self.iter >= self.next_reorganize:
+                    self.next_reorganize = self.iter + self.G_steps
                     self.reorganize_swarm()
                     #start with the new best rooster
                     self.current_particle = 0
                     # roles changed and a new cycle starts: re-divide
                     self.assign_subgroups()
                 
+                # last location, used by the absorbing boundary
+                self.Mlast = 1*self.M[self.current_particle]
                 if self.pso_flags[self.current_particle]: 
                     # PSO subgroup (paper step 6). the PSO update REPLACES
                     # the CSO role move for this particle this cycle
@@ -984,6 +1041,8 @@ class swarm:
             'ran_reorganize': [self.ran_reorganize],
             'swarm_stalled': [self.swarm_stalled],
             'number_of_particles': [self.number_of_particles], 
+            'chicken_info': [self.chicken_info],
+            'next_reorganize': [self.next_reorganize],
             # shared format vars for AntennaCAT set
             'M': [self.M], 
             'Active': [self.Active],                    
@@ -1036,6 +1095,13 @@ class swarm:
         self.ran_reorganize = bool(swarm_export['ran_reorganize'][0]) 
         self.swarm_stalled = bool(swarm_export['swarm_stalled'][0]) 
         self.number_of_particles = int(swarm_export['number_of_particles'][0]) 
+        self.G_steps = self.G*self.number_of_particles
+        # exports made before these were included can still be loaded
+        if 'chicken_info' in swarm_export:
+            self.chicken_info = np.array(swarm_export['chicken_info'][0])
+            self.next_reorganize = int(swarm_export['next_reorganize'][0])
+        else:
+            self.next_reorganize = (self.iter//self.G_steps + 1)*self.G_steps
 
         # shared format vars for AntennaCAT set
 
