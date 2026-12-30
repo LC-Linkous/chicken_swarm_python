@@ -1,5 +1,7 @@
 # 2022_improved_chicken_swarm_python
 
+[![tests](https://github.com/LC-Linkous/chicken_swarm_python/actions/workflows/tests.yml/badge.svg?branch=2022_improved_chicken_swarm)](https://github.com/LC-Linkous/chicken_swarm_python/actions/workflows/tests.yml) [![python](https://img.shields.io/badge/python-3.12%2B-blue)](https://www.python.org/)
+
 Improved chicken swarm optimizer written in Python. This is based off of the 2022 ICSO algorithm in [2]. Other updates to the algorithm will be posted as other branches.
 
 
@@ -29,6 +31,7 @@ Now featuring AntennaCAT hooks for GUI integration and user input handling.
     * [Basic Swarm Example](#basic-swarm-example)
     * [Detailed Messages](#detailed-messages)
     * [Realtime Graph](#realtime-graph)
+* [Testing](#testing)
 * [References](#references)
 * [Related Publications and Repositories](#related-publications-and-repositories)
 * [Licensing](#licensing)
@@ -303,7 +306,13 @@ Users must create their own constraint function for their problems, if there are
 ### Boundary Types
 This optimizers has 4 different types of bounds, Random (Particles that leave the area respawn), Reflection (Particles that hit the bounds reflect), Absorb (Particles that hit the bounds lose velocity in that direction), Invisible (Out of bound particles are no longer evaluated).
 
-Some updates have not incorporated appropriate handling for all boundary conditions.  This bug is known and is being worked on.  The most consistent boundary type at the moment is Random.  If constraints are violated, but bounds are not, currently random bound rules are used to deal with this problem. 
+The boundary types behave as follows:
+* Random (1): a bird that leaves the search space respawns at a random location inside it.
+* Reflection (2): each input that crossed a bound is folded back into the search space by the amount it overshot. This optimizer has no velocity to reverse.
+* Absorb (3): the bird stops where the path from its previous location meets the bound. This optimizer has no velocity to absorb.
+* Invisible (4): a bird that leaves the search space is no longer evaluated. If every bird has left, the run ends early with a warning.
+
+If constraints are violated, but bounds are not, random bound rules are used: the bird respawns at a random location that meets the constraints. With the Invisible boundary, a bird that violates the constraints is treated as out of bounds.
 
 For the Invisible boundary type, two behaviors specific to this implementation are worth noting: 1) if every particle goes inactive, the optimizer ends the run early instead of hanging, and 2) the elimination-dispersal operation places dispersed chicks in-bounds and re-activates them, which gives Invisible boundary runs a natural revival mechanism at each role update.
 
@@ -505,6 +514,20 @@ When using a THRESHOLD, the `Flist` value corresponding to the target is set to 
 `main_test_graph.py` provides an example using a parent class, and the self.suppress_output flag to control error messages that are passed back to the parent class to be printed with a timestamp. Additionally, a realtime graph shows particle locations at every step. 
 
 NOTE: if you close the graph as the code is running, the code will continue to run, but the graph will not re-open.
+
+## Testing
+
+The `tests` folder has checks of the optimizer state machine. They do not measure how well the optimizer searches. They check the rules that every run has to follow: the run ends, `iter` counts the objective function calls, the reported best was really evaluated, nothing outside the bounds or the constraints is evaluated, failed evaluations are counted and never scored, and pausing or export/import does not change a run.
+
+To run them from the top folder of the repo:
+
+```python
+pip install numpy pandas pytest pytest-timeout
+pytest
+```
+
+The same checks run on GitHub for every push and pull request to this branch (`.github/workflows/tests.yml`), with the versions in `requirements.txt` and with the newest numpy and pandas.
+
 
 ## References
 
